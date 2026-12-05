@@ -11,8 +11,11 @@
     "start": "node --env-file-if-exists=.env src/server.js",
     "dev": "node --watch --env-file-if-exists=.env src/server.js",
     "check": "node --check src/server.js && node --check src/config.js && node --check src/livekit.js && node --check src/app.js && node --check src/invitations.js && node --check scripts/setup.js && node --check scripts/invite.js",
-    "test": "node --test",
     "setup": "node scripts/setup.js",
+    "docker:up": "docker compose -f compose.ubuntu.yaml up --build --detach --wait",
+    "docker:ps": "docker compose -f compose.ubuntu.yaml ps",
+    "docker:logs": "docker compose -f compose.ubuntu.yaml logs --follow --tail=100",
+    "docker:down": "docker compose -f compose.ubuntu.yaml down",
     "invite": "node --env-file-if-exists=.env scripts/invite.js"
   },
   "dependencies": {

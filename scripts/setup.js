@@ -46,8 +46,8 @@ try {
   await writeFile('.env', environment, { flag: 'wx', mode: 0o600 });
   console.log('Created .env and config/livekit.yaml with matching random credentials (private files).');
   console.log(`Start all services: docker compose${production ? ' -f compose.ubuntu.yaml' : ''} up --build --detach --wait`);
-  console.log('See docs/DOCKER.md for invitations and operating commands.');
-  if (production) console.log('Set FRONTEND_URL to your public Next.js HTTPS origin. Configure DNS, trusted TLS reverse proxy, and media firewall rules before public use. See docs/GUIDE.md.');
+  if (production) console.log('Set FRONTEND_URL to your public Next.js HTTPS origin and follow deploy.md.');
+  else console.log('See START_HERE.md for local setup.');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

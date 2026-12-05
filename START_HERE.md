@@ -88,7 +88,7 @@ Different operators can repeat this simultaneously: every call has its own room 
 
 Set backend `FRONTEND_URL=https://your-nextjs-domain.example` to the real public Next.js origin, then recreate the backend container. The default localhost link works on this computer only.
 
-See [the deployment guide](docs/GUIDE.md). Configure trusted HTTPS for Next.js/backend and WSS for LiveKit. Set the Next.js backend URL to your deployed backend URL. If the Node API runs on Fly.io, its internal listening port must be 8080 and HOST must be `0.0.0.0`; the Ubuntu media server remains separate. Both the Node service and participant browsers must be able to reach their configured LiveKit endpoints.
+See [the Ubuntu deployment guide](deploy.md) for Docker commands, TLS, and firewall settings.
 
 
 Room capacity is configured in the backend `.env` with `ROOM_PARTICIPANT_LIMIT=5` (integer 2–1000, includes the ambulance operator). Change it and run `docker compose up --detach --build --wait` to recreate the backend. This applies to newly created emergency rooms; existing rooms retain their original limits. The generic administrator room-creation API still accepts its own `maxParticipants` value.

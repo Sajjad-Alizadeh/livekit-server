@@ -8,6 +8,5 @@
 **/.env.*
 config
 docs
-test
 examples
 *.log
