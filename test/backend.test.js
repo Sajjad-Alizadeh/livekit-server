@@ -20,8 +20,8 @@ const config = loadConfig(env);
 const authorization = `Bearer ${config.backendApiKey}`;
 const hostAuthorization = `Bearer ${config.inviteCreatorKey}`;
 
-async function serve(t, service = createLiveKit(config)) {
-  const server = createApp(config, service, { error() {} });
+async function serve(t, service = createLiveKit(config), appConfig = config) {
+  const server = createApp(appConfig, service, { error() {} });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -226,4 +226,165 @@ test('upstream failures return safe errors while liveness remains healthy', asyn
     assert.deepEqual(await response.json(), { error: 'LiveKit operation failed.' });
   }
   assert.equal((await request('/health')).status, 200);
+});
+
+
+test('host key configuration supports the new name, preserves legacy setup and rejects unsafe values', () => {
+  assert.equal(config.port, 8080);
+  const canonical = { ...env, INVITE_CREATOR_KEY: undefined, HOST_ACCESS_KEY: env.INVITE_CREATOR_KEY };
+  assert.equal(loadConfig(canonical).inviteCreatorKey, config.inviteCreatorKey);
+  assert.equal(loadConfig({ ...env, HOST_ACCESS_KEY: env.INVITE_CREATOR_KEY }).inviteCreatorKey, config.inviteCreatorKey);
+  assert.throws(() => loadConfig({ ...canonical, HOST_ACCESS_KEY: 'short' }), /HOST_ACCESS_KEY/);
+  assert.throws(() => loadConfig({ ...env, HOST_ACCESS_KEY: 'different-host-key-with-at-least-32-characters' }), /must match/);
+  for (const key of [env.BACKEND_API_KEY, env.INVITE_SIGNING_SECRET]) {
+    assert.throws(() => loadConfig({ ...canonical, HOST_ACCESS_KEY: key }), /must differ/);
+  }
+});
+
+test('HOST_ACCESS_KEY authorizes invitation creation without granting administrator access', async (t) => {
+  const appConfig = loadConfig({ ...env, INVITE_CREATOR_KEY: undefined, HOST_ACCESS_KEY: 'canonical-host-key-with-at-least-32-characters' });
+  const request = await serve(t, undefined, appConfig);
+  const headers = { authorization: `Bearer ${appConfig.inviteCreatorKey}` };
+  const response = await request('/api/invitations', { method: 'POST', headers, body: { room: 'next-room', identity: 'next-user' } });
+  assert.equal(response.status, 201);
+  const invitation = (await response.json()).invitation;
+  assert.equal((await request('/api/join', { method: 'POST', headers: { authorization: '' }, body: { invitation } })).status, 200);
+  assert.equal((await request('/api/rooms', { headers })).status, 401);
+});
+
+test('emergency call shortcut generates isolated calls and office invitations', async (t) => {
+  const rooms = [];
+  const realService = createLiveKit(config);
+  const request = await serve(t, {
+    ...realService,
+    async createRoom(input) { rooms.push(input); return { name: input.name }; },
+  });
+  const call = async () => {
+    const response = await request('/api/emergency/calls', {
+      method: 'POST', headers: { authorization: hostAuthorization }, body: {},
+    });
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.json();
+  };
+  const [first, second] = await Promise.all([call(), call()]);
+  assert.notEqual(first.callId, second.callId);
+  assert.notEqual(first.room, second.room);
+  assert.equal(first.room, `emergency-${first.callId}`);
+  assert.deepEqual(rooms[0], { name: first.room, maxParticipants: 5, emptyTimeout: 300 });
+  const caller = await new TokenVerifier(config.apiKey, config.apiSecret).verify(first.caller.token);
+  assert.equal(caller.name, 'Ambulance operator');
+  assert.equal(caller.sub, first.caller.identity);
+  assert.equal(caller.video.room, first.room);
+  assert.equal(caller.video.canPublish, true);
+  assert.equal(caller.video.roomAdmin, undefined);
+  assert.equal(first.caller.serverUrl, config.websocketUrl);
+  assert.equal(first.caller.expiresIn, 600);
+  const response = await request('/api/join', {
+    method: 'POST', headers: { authorization: '' }, body: { invitation: first.office.invitation },
+  });
+  assert.equal(response.status, 200);
+  const url = new URL(first.office.url);
+  assert.equal(first.office.smsText, `Ambulance call: ${first.office.url}`);
+  assert.equal(url.origin, config.frontendUrl);
+  assert.equal(url.pathname, '/office');
+  assert.equal(url.search, '');
+  assert.equal(new URLSearchParams(url.hash.slice(1)).get('invitation'), first.office.invitation);
+  const office = await new TokenVerifier(config.apiKey, config.apiSecret).verify((await response.json()).token);
+  assert.equal(office.name, 'Central emergency office');
+  assert.equal(office.sub, first.office.identity);
+  assert.notEqual(office.sub, caller.sub);
+  assert.equal(office.video.room, caller.video.room);
+  assert.equal(office.video.canPublish, true);
+  assert.ok(first.office.expiresAt > Math.floor(Date.now() / 1000) + 890);
+  for (const secret of [config.backendApiKey, config.inviteCreatorKey, config.inviteSigningSecret, config.apiSecret]) {
+    assert.ok(!JSON.stringify(first).includes(secret));
+  }
+});
+
+test('emergency shortcut requires host authentication and rejects all client-supplied fields', async (t) => {
+  let created = 0;
+  const request = await serve(t, {
+    async createRoom() { created++; },
+  });
+  for (const authorization of ['', 'Bearer wrong', `Bearer ${config.backendApiKey}`]) {
+    assert.equal((await request('/api/emergency/calls', { method: 'POST', headers: { authorization }, body: {} })).status, 401);
+  }
+  for (const body of [{ room: 'shared' }, { identity: 'office' }, { name: 'Joe' }, { role: 'admin' }, { ttl: 86400 }, { hostAccessKey: 'value' }]) {
+    assert.equal((await request('/api/emergency/calls', { method: 'POST', headers: { authorization: hostAuthorization }, body })).status, 400);
+  }
+  assert.equal(created, 0);
+});
+
+test('emergency shortcut does not return successful call credentials when LiveKit fails', async (t) => {
+  const request = await serve(t, {
+    async createRoom() { throw new Error('private upstream information'); },
+  });
+  const response = await request('/api/emergency/calls', { method: 'POST', headers: { authorization: hostAuthorization }, body: {} });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: 'LiveKit operation failed.' });
+});
+
+test('frontend URL configuration rejects unsafe origins and requires HTTPS for production', () => {
+  assert.equal(config.frontendUrl, 'http://localhost:3000');
+  assert.equal(loadConfig({ ...env, FRONTEND_URL: 'https://calls.example.com/' }).frontendUrl, 'https://calls.example.com');
+  for (const value of ['bad-url', 'javascript:alert(1)', 'https://user:pass@calls.example.com', 'https://calls.example.com/path', 'https://calls.example.com?tracking=1', 'https://calls.example.com#value']) {
+    assert.throws(() => loadConfig({ ...env, FRONTEND_URL: value }), /FRONTEND_URL/);
+  }
+  assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production', FRONTEND_URL: 'http://calls.example.com' }), /https: FRONTEND_URL/);
+});
+
+test('missing public frontend configuration disables calls before creating any room', async (t) => {
+  let created = false;
+  const request = await serve(t, { async createRoom() { created = true; } }, { ...config, frontendUrl: undefined });
+  const response = await request('/api/emergency/calls', { method: 'POST', headers: { authorization: hostAuthorization }, body: {} });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /FRONTEND_URL/);
+  assert.equal(created, false);
+});
+
+test('simultaneous calls have independent rooms and office links; caller cannot override link origin', async (t) => {
+  const request = await serve(t, { ...createLiveKit(config), async createRoom() {} });
+  const calls = await Promise.all(Array.from({ length: 12 }, async () => {
+    const response = await request('/api/emergency/calls', {
+      method: 'POST', headers: { authorization: hostAuthorization, Host: 'attacker.example', 'X-Forwarded-Host': 'attacker.example' }, body: {},
+    });
+    assert.equal(response.status, 201);
+    return response.json();
+  }));
+  assert.equal(new Set(calls.map(call => call.room)).size, 12);
+  assert.equal(new Set(calls.map(call => call.office.url)).size, 12);
+  const verifier = new TokenVerifier(config.apiKey, config.apiSecret);
+  await Promise.all(calls.map(async call => {
+    const url = new URL(call.office.url);
+    assert.equal(url.origin, config.frontendUrl);
+    const invitation = new URLSearchParams(url.hash.slice(1)).get('invitation');
+    const response = await request('/api/join', { method: 'POST', body: { invitation }, headers: { authorization: '' } });
+    assert.equal(response.status, 200);
+    const office = await verifier.verify((await response.json()).token);
+    const caller = await verifier.verify(call.caller.token);
+    assert.equal(office.video.room, call.room);
+    assert.equal(caller.video.room, call.room);
+    assert.equal(office.sub, call.office.identity);
+    assert.notEqual(caller.sub, office.sub);
+  }));
+});
+
+
+test('emergency room participant capacity defaults to five and validates overrides', async (t) => {
+  assert.equal(config.roomParticipantLimit, 5);
+  for (const value of ['', '0', '1', '-1', '2.5', '1001', 'invalid']) {
+    assert.throws(() => loadConfig({ ...env, ROOM_PARTICIPANT_LIMIT: value }), /ROOM_PARTICIPANT_LIMIT/);
+  }
+  assert.equal(loadConfig({ ...env, ROOM_PARTICIPANT_LIMIT: '2' }).roomParticipantLimit, 2);
+  assert.equal(loadConfig({ ...env, ROOM_PARTICIPANT_LIMIT: '1000' }).roomParticipantLimit, 1000);
+  const appConfig = loadConfig({ ...env, ROOM_PARTICIPANT_LIMIT: '9' });
+  let options;
+  const request = await serve(t, {
+    ...createLiveKit(appConfig),
+    async createRoom(input) { options = input; },
+  }, appConfig);
+  const response = await request('/api/emergency/calls', { method: 'POST', headers: { authorization: hostAuthorization }, body: {} });
+  assert.equal(response.status, 201);
+  assert.equal(options.maxParticipants, 9);
 });

@@ -18,6 +18,10 @@ test('setup generates matching private credentials and never overwrites them', a
   const content = await readFile(join(cwd, '.env'), 'utf8');
   const env = parseEnv(content);
   const config = loadConfig(env);
+  assert.equal(config.port, 8080);
+  assert.equal(config.roomParticipantLimit, 5);
+  assert.equal(config.frontendUrl, 'http://localhost:3000');
+  assert.equal(env.HOST_ACCESS_KEY.length, 64);
   assert.equal(config.apiSecret.length, 64);
   assert.equal(config.inviteSigningSecret.length, 64);
   assert.equal(config.inviteCreatorKey.length, 64);

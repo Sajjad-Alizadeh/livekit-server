@@ -26,9 +26,11 @@ try {
   const creatorKey = randomBytes(32).toString('hex');
   const production = values.production;
   const environment = [
-    'HOST=127.0.0.1', 'PORT=3000', `NODE_ENV=${production ? 'production' : 'development'}`,
+    'HOST=127.0.0.1', 'PORT=8080', `NODE_ENV=${production ? 'production' : 'development'}`,
+    'ROOM_PARTICIPANT_LIMIT=5',
+    `FRONTEND_URL=${production ? '' : 'http://localhost:3000'}`,
     `BACKEND_API_KEY=${backendKey}`, `INVITE_SIGNING_SECRET=${inviteSecret}`,
-    `INVITE_CREATOR_KEY=${creatorKey}`,
+    `HOST_ACCESS_KEY=${creatorKey}`,
     'LIVEKIT_URL=http://127.0.0.1:7880',
     `LIVEKIT_WS_URL=${production ? `wss://${values.domain}` : 'ws://127.0.0.1:7880'}`,
     `LIVEKIT_API_KEY=${key}`, `LIVEKIT_API_SECRET=${secret}`, '',
@@ -45,7 +47,7 @@ try {
   console.log('Created .env and config/livekit.yaml with matching random credentials (private files).');
   console.log(`Start all services: docker compose${production ? ' -f compose.ubuntu.yaml' : ''} up --build --detach --wait`);
   console.log('See docs/DOCKER.md for invitations and operating commands.');
-  if (production) console.log('Configure DNS, trusted TLS reverse proxy, and media firewall rules before public use. See docs/GUIDE.md.');
+  if (production) console.log('Set FRONTEND_URL to your public Next.js HTTPS origin. Configure DNS, trusted TLS reverse proxy, and media firewall rules before public use. See docs/GUIDE.md.');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

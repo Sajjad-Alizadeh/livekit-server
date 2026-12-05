@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createInvitation, verifyInvitation } from './invitations.js';
 import { TOKEN_TTL_SECONDS } from './livekit.js';
@@ -86,6 +86,7 @@ export function createApp(config, livekit, logger = console) {
     '/api/rooms': ['GET', 'POST'],
     '/api/join': ['POST'],
     '/api/invitations': ['POST'],
+    '/api/emergency/calls': ['POST'],
   };
 
   return createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, async (req, res) => {
@@ -94,11 +95,12 @@ export function createApp(config, livekit, logger = console) {
       const methods = Object.hasOwn(routes, path) ? routes[path] : undefined;
       if (!methods) throw new HttpError(404, 'Not found.');
       if (path.startsWith('/api/') && path !== '/api/join') {
-        const expected = path === '/api/invitations' ? expectedCreatorAuth : expectedAuth;
-        if (!expected) throw new HttpError(503, 'Invitation creation is disabled. Configure INVITE_CREATOR_KEY on the server.');
+        const needsHostKey = ['/api/invitations', '/api/emergency/calls'].includes(path);
+        const expected = needsHostKey ? expectedCreatorAuth : expectedAuth;
+        if (!expected) throw new HttpError(503, 'Host operations are disabled. Configure HOST_ACCESS_KEY on the server.');
         if (!timingSafeEqual(digest(req.headers.authorization || ''), expected)) {
           res.setHeader('WWW-Authenticate', 'Bearer');
-          throw new HttpError(401, path === '/api/invitations' ? 'Invalid host access key.' : 'Unauthorized.');
+          throw new HttpError(401, needsHostKey ? 'Invalid host access key.' : 'Unauthorized.');
         }
       }
       if (!methods.includes(req.method)) {
@@ -107,6 +109,39 @@ export function createApp(config, livekit, logger = console) {
       }
       if (path === '/') return json(res, 200, { message: 'LiveKit Node.js backend' }, req.method === 'HEAD');
       if (path === '/health') return json(res, 200, { status: 'ok' }, req.method === 'HEAD');
+      if (path === '/api/emergency/calls') {
+        // The server chooses every room/participant setting for this shortcut.
+        validate(await readJson(req), {});
+        if (!config.frontendUrl) throw new HttpError(503, 'Configure FRONTEND_URL on the server before starting emergency calls.');
+        const callId = randomUUID();
+        const room = `emergency-${callId}`;
+        const callerIdentity = `ambulance-${callId}`;
+        const officeIdentity = `office-${callId}`;
+        const now = Date.now();
+        await livekit.createRoom({ name: room, maxParticipants: config.roomParticipantLimit, emptyTimeout: 300 });
+        const caller = await livekit.createToken({
+          room, identity: callerIdentity, name: 'Ambulance operator',
+          canPublish: true, canSubscribe: true,
+        });
+        const invitation = createInvitation(config.inviteSigningSecret, {
+          room, identity: officeIdentity, name: 'Central emergency office',
+          role: 'publisher', ttl: 900,
+        }, now);
+        // Use configured frontend origin, never client input or forwarded Host headers.
+        const officeUrl = new URL('/office', config.frontendUrl);
+        officeUrl.hash = new URLSearchParams({ invitation }).toString();
+        return json(res, 201, {
+          callId, room,
+          caller: { ...caller, room, identity: callerIdentity, canPublish: true },
+          office: {
+            invitation,
+            url: officeUrl.href,
+            smsText: `Ambulance call: ${officeUrl.href}`,
+            identity: officeIdentity,
+            expiresAt: Math.floor(now / 1000) + 900,
+          },
+        });
+      }
       if (path === '/api/invitations') {
         const input = validate(await readJson(req), {
           room: { type: 'string' }, identity: { type: 'string' },
